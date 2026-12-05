@@ -126,12 +126,16 @@ async def upload_receive(token: str = Query(...), video: UploadFile = File(...))
         temp_output.rename(final_path)
         print(f"[WEB] Moved to uploads: {final_path}")
 
-        await db.execute(
+        cur = await db.execute(
             "UPDATE uploads SET status = 'complete', internal_path = ?, compressed_size_bytes = ?, is_temp = 0, original_filename = ? WHERE token = ?",
             (str(final_path), size, original_name, token),
         )
         await db.commit()
         await db.close()
+        if cur.rowcount != 1:
+            print(f"[WEB] Upload row for {token} disappeared during processing")
+            temp_input.unlink(missing_ok=True)
+            raise HTTPException(500, "Upload record was lost during processing")
 
         print("[WEB] Posting viewer link to Discord channel")
         await post_to_channel(channel_id, token)
@@ -141,12 +145,16 @@ async def upload_receive(token: str = Query(...), video: UploadFile = File(...))
         temp_output.rename(final_path)
         print(f"[WEB] Kept in temp for download: {final_path}")
 
-        await db.execute(
+        cur = await db.execute(
             "UPDATE uploads SET status = 'complete', internal_path = ?, compressed_size_bytes = ?, is_temp = 1, original_filename = ? WHERE token = ?",
             (str(final_path), size, original_name, token),
         )
         await db.commit()
         await db.close()
+        if cur.rowcount != 1:
+            print(f"[WEB] Upload row for {token} disappeared during processing")
+            temp_input.unlink(missing_ok=True)
+            raise HTTPException(500, "Upload record was lost during processing")
 
         print("[WEB] Sending ephemeral download link")
         await post_downsize_ephemeral(interaction_token, application_id, user_id, token, output_name, size)

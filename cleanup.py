@@ -20,7 +20,8 @@ async def cleanup_temp_files():
         expired = list(await rows.fetchall())
         
         for token, path in expired:
-            Path(path).unlink(missing_ok=True)
+            if path:
+                Path(path).unlink(missing_ok=True)
             await db.execute("DELETE FROM uploads WHERE token = ?", (token,))
         
         await db.commit()
@@ -33,7 +34,9 @@ async def archive_old_uploads():
     cutoff = datetime.utcnow() - timedelta(days=7)
     async with aiosqlite.connect(DB_PATH) as db:
         rows = await db.execute(
-            "SELECT token, internal_path FROM uploads WHERE is_temp = 0 AND created_at < ?",
+            "SELECT token, internal_path FROM uploads "
+            "WHERE is_temp = 0 AND status = 'complete' AND internal_path IS NOT NULL "
+            "AND internal_path NOT LIKE '%/archive/%' AND created_at < ?",
             (cutoff,),
         )
         old = list(await rows.fetchall())
@@ -98,9 +101,16 @@ async def purge_archive_on_pressure():
 
 
 async def cleanup_orphans():
-    """Remove DB rows for files that no longer exist."""
+    """Remove DB rows for completed uploads whose file no longer exists.
+
+    Pending rows have no internal_path yet (the user has not uploaded, or
+    compression is still running), so they must never be treated as orphans.
+    """
     async with aiosqlite.connect(DB_PATH) as db:
-        rows = await db.execute("SELECT token, internal_path FROM uploads")
+        rows = await db.execute(
+            "SELECT token, internal_path FROM uploads "
+            "WHERE status = 'complete' AND internal_path IS NOT NULL"
+        )
         all_rows = await rows.fetchall()
         
         removed = 0
@@ -114,12 +124,32 @@ async def cleanup_orphans():
             print(f"[CLEANUP] Removed {removed} orphaned DB rows")
 
 
+async def cleanup_stale_pending():
+    """Delete pending rows whose upload link expired long ago.
+
+    The grace period leaves room for an upload that started just before the
+    link expired and is still compressing.
+    """
+    cutoff = datetime.utcnow() - timedelta(hours=6)
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "DELETE FROM uploads WHERE status IN ('pending', 'failed') AND expires_at < ?",
+            (cutoff,),
+        )
+        await db.commit()
+        if cur.rowcount:
+            print(f"[CLEANUP] Removed {cur.rowcount} stale pending/failed rows")
+
+
 async def run_cleanup():
-    """Run all cleanup tasks."""
-    await cleanup_temp_files()
-    await archive_old_uploads()
-    await cleanup_orphans()
-    await purge_archive_on_pressure()
+    """Run all cleanup tasks, isolating failures."""
+    for task in (cleanup_temp_files, archive_old_uploads,
+                 cleanup_orphans, cleanup_stale_pending,
+                 purge_archive_on_pressure):
+        try:
+            await task()
+        except Exception as exc:
+            print(f"[CLEANUP] {task.__name__} failed: {exc}")
 
 
 def start_scheduler():

@@ -114,9 +114,12 @@ def clear_archive_older_than(days: int = 90):
 
 
 async def cleanup_database_orphans():
-    """Remove DB rows for files that no longer exist on disk."""
+    """Remove DB rows for completed uploads whose file no longer exists on disk."""
     async with aiosqlite.connect(DB_PATH) as db:
-        rows = await db.execute("SELECT token, internal_path FROM uploads")
+        rows = await db.execute(
+            "SELECT token, internal_path FROM uploads "
+            "WHERE status = 'complete' AND internal_path IS NOT NULL"
+        )
         all_rows = await rows.fetchall()
         
         removed = 0
